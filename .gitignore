@@ -1,0 +1,6 @@
+/admin_config.json
+/hero_config.json
+/logo_config.json
+/uploads/
+/.vscode/
+*.log
