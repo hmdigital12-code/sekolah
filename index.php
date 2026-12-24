@@ -4,10 +4,11 @@ $db = spendabenDb();
 $escape = static function ($value): string {
     return htmlspecialchars((string)$value, ENT_QUOTES, 'UTF-8');
 };
+$staffMembers = require __DIR__ . '/includes/staff.php';
 
 $heroConfigFile = __DIR__ . '/hero_config.json';
 $logoConfigFile = __DIR__ . '/logo_config.json';
-$defaultHeroImage = 'https://images.unsplash.com/photo-1580582932707-520aed937b7b?auto=format&fit=crop&w=2000&q=85';
+$defaultHeroImage = 'assets/source-school/hero-sekolah.jpg';
 $heroImages = [];
 $siteLogoPath = '';
 $logoConfig = is_readable($logoConfigFile) ? json_decode(file_get_contents($logoConfigFile), true) : [];
@@ -59,7 +60,7 @@ $newsItems = $db->query(
      FROM school_news
      WHERE status = 'published' AND (published_at IS NULL OR published_at <= NOW())
      ORDER BY COALESCE(published_at, created_at) DESC, id DESC
-     LIMIT 3"
+     LIMIT 6"
 )->fetchAll();
 $events = $db->query(
     "SELECT title, description, location, starts_at
@@ -91,8 +92,9 @@ nav{height:86px;display:flex;align-items:center;justify-content:space-between;po
 main{position:relative}.stats{margin-top:-52px;position:relative;z-index:3}.stats-grid{display:grid;grid-template-columns:repeat(3,1fr);background:rgba(255,255,255,.82);border:1px solid white;box-shadow:0 20px 60px #163c5b18;border-radius:22px;backdrop-filter:blur(18px);padding:25px 12px}.stat{text-align:center;border-right:1px solid #dce7ef}.stat:last-child{border:0}.stat b{font-size:36px;color:#174d7a}.stat span{display:block;color:var(--muted);font-size:11px;margin-top:5px}
 .quick-menu{margin:20px 0 0;padding:18px;display:grid;grid-template-columns:repeat(6,1fr);gap:10px;border:1px solid #ffffffd9;border-radius:20px;background:rgba(255,255,255,.72);box-shadow:0 16px 45px #163c5b12;backdrop-filter:blur(18px)}.quick-item{min-height:92px;padding:14px 10px;border:1px solid #dfeaf1;border-radius:15px;background:rgba(255,255,255,.58);display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;transition:.2s}.quick-item:hover{transform:translateY(-4px);border-color:#b9d7e5;background:rgba(255,255,255,.9);box-shadow:0 10px 24px #173c5a12}.quick-item span{width:34px;height:34px;margin-bottom:8px;border-radius:11px;background:#e4f3fa;display:grid;place-items:center;color:#1e6b91;font-size:15px}.quick-item b{font-size:11px;color:#234c68}
 section{padding:100px 0}.section-head{text-align:center;max-width:650px;margin:0 auto 42px}.kicker{font-size:11px;letter-spacing:2px;text-transform:uppercase;color:#3985a8;font-weight:800}.section-head h2{font-size:clamp(30px,4vw,43px);letter-spacing:-1.4px;margin:12px 0;color:#153655}.section-head p{color:var(--muted);line-height:1.7;font-size:14px}
-.about-grid{display:grid;grid-template-columns:1fr 1fr;gap:54px;align-items:center}.photo-stack{position:relative;min-height:430px}.photo-main{position:absolute;inset:0 45px 35px 0;border-radius:28px;background:url('https://images.unsplash.com/photo-1509062522246-3755977927d7?auto=format&fit=crop&w=1000&q=85') center/cover;box-shadow:0 24px 55px #173c5a25}.photo-glass{position:absolute;right:0;bottom:0;width:210px;padding:20px;border-radius:20px;background:rgba(255,255,255,.78);border:1px solid white;backdrop-filter:blur(16px);box-shadow:0 15px 35px #173c5a20}.photo-glass b{font-size:14px}.photo-glass p{font-size:12px;color:var(--muted);line-height:1.5}.about-copy h2{font-size:38px;letter-spacing:-1.3px;line-height:1.15;margin:12px 0 18px}.about-copy>p{font-size:14px;line-height:1.85;color:var(--muted)}.values{display:grid;grid-template-columns:1fr 1fr;gap:13px;margin-top:25px}.value{padding:15px;border-radius:15px;background:white;border:1px solid #e0ebf2}.value b{display:block;font-size:13px;color:#1a527c}.value span{font-size:11px;color:var(--muted)}
+.about-grid{display:grid;grid-template-columns:1fr 1fr;gap:54px;align-items:center}.photo-stack{position:relative;min-height:430px}.photo-main{position:absolute;inset:0 45px 35px 0;border-radius:28px;background:url('assets/source-school/tentang-sekolah.jpg') center/cover;box-shadow:0 24px 55px #173c5a25}.photo-glass{position:absolute;right:0;bottom:0;width:210px;padding:20px;border-radius:20px;background:rgba(255,255,255,.78);border:1px solid white;backdrop-filter:blur(16px);box-shadow:0 15px 35px #173c5a20}.photo-glass b{font-size:14px}.photo-glass p{font-size:12px;color:var(--muted);line-height:1.5}.about-copy h2{font-size:38px;letter-spacing:-1.3px;line-height:1.15;margin:12px 0 18px}.about-copy>p{font-size:14px;line-height:1.85;color:var(--muted)}.values{display:grid;grid-template-columns:1fr 1fr;gap:13px;margin-top:25px}.value{padding:15px;border-radius:15px;background:white;border:1px solid #e0ebf2}.value b{display:block;font-size:13px;color:#1a527c}.value span{font-size:11px;color:var(--muted)}
 .programs{background:linear-gradient(180deg,#eaf3f8,#f5f9fc)}.cards{display:grid;grid-template-columns:repeat(3,1fr);gap:18px}.card{padding:26px;border-radius:22px;background:rgba(255,255,255,.72);border:1px solid #fff;box-shadow:0 12px 35px #183d5a0c;transition:.25s}.card:hover{transform:translateY(-5px);box-shadow:0 20px 45px #183d5a18}.icon{width:46px;height:46px;display:grid;place-items:center;border-radius:15px;background:#e4f3fa;color:#1e6b91;font-size:21px}.card h3{font-size:17px;margin:19px 0 8px}.card p{font-size:12px;line-height:1.7;color:var(--muted);margin:0}
+.cards.staff-cards{grid-template-columns:repeat(4,minmax(0,1fr));gap:18px}.staff-card{padding:0;overflow:hidden;text-align:center}.staff-card img{display:block;width:100%;height:230px;object-fit:cover;object-position:top;background:#e4f3fa}.staff-card .card-body{padding:17px 15px 20px}.staff-card small{display:block;min-height:28px;color:#3985a8;font-size:10px;font-weight:800;letter-spacing:.7px;line-height:1.4}.staff-card h3{min-height:42px;font-size:15px;line-height:1.4;margin:9px 0}.staff-card p{font-size:11px;line-height:1.4}
 .quote{padding:76px 0;background:linear-gradient(120deg,#123456,#1b6388);color:white;text-align:center;position:relative;overflow:hidden}.quote:before{content:"";position:absolute;width:360px;height:360px;border-radius:50%;background:#8bd8e822;filter:blur(5px);top:-230px;left:10%}.quote blockquote{position:relative;max-width:780px;margin:auto;font-size:clamp(23px,3.4vw,36px);font-weight:700;line-height:1.35;letter-spacing:-.8px}.quote p{font-size:11px;letter-spacing:2px;color:#c9e8f4;margin-top:22px}
 .news-grid{display:grid;grid-template-columns:1.2fr 1fr 1fr;gap:18px}.news{background:white;border:1px solid #e4edf3;border-radius:20px;overflow:hidden;box-shadow:0 10px 30px #173c5a0b}.news-img{height:180px;background:linear-gradient(135deg,#b9dbe8,#467e9d);background-position:center;background-size:cover;display:grid;place-items:center;color:#fff;font-size:34px}.news:nth-child(2) .news-img{background:linear-gradient(135deg,#d5e6d9,#6c9b83)}.news:nth-child(3) .news-img{background:linear-gradient(135deg,#e7d8c1,#ad8053)}.news-body{padding:20px}.news-body small{color:#3d87a5;font-weight:800;font-size:10px;letter-spacing:1px}.news-body h3{font-size:16px;line-height:1.4;margin:9px 0}.news-body p{font-size:12px;line-height:1.6;color:var(--muted)}.news-link{display:inline-block;margin-top:12px;color:#1d5b91;font-size:12px;font-weight:800}.gallery-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:16px}.gallery-photo{display:block;overflow:hidden;border:1px solid white;border-radius:18px;background:rgba(255,255,255,.55);box-shadow:0 12px 30px #173c5a14}.gallery-photo img{width:100%;aspect-ratio:16/9;object-fit:cover;display:block;transition:transform .35s}.gallery-photo:hover img{transform:scale(1.05)}
 .contact{background:#eaf3f8}.contact-panel{padding:42px;border-radius:28px;color:white;background:linear-gradient(120deg,#123456,#246f91);display:flex;justify-content:space-between;align-items:center;gap:25px;box-shadow:0 20px 50px #173c5a20}.contact-panel h2{font-size:30px;margin:0 0 10px}.contact-panel p{font-size:13px;color:#d6eaf4;margin:0;line-height:1.6}.contact-panel .btn{background:white;color:#16466b;border-color:white;white-space:nowrap}
@@ -107,11 +109,13 @@ html[data-theme="dark"] .stat{border-color:#304157}
 html[data-theme="dark"] .stat b,html[data-theme="dark"] .quick-item b,html[data-theme="dark"] .value b,html[data-theme="dark"] .card h3,html[data-theme="dark"] .news-body h3,html[data-theme="dark"] .about-copy h2,html[data-theme="dark"] .section-head h2{color:#e6edf6}
 html[data-theme="dark"] .stat span,html[data-theme="dark"] .value span,html[data-theme="dark"] .card p,html[data-theme="dark"] .news-body p,html[data-theme="dark"] .photo-glass p,html[data-theme="dark"] .section-head p,html[data-theme="dark"] .about-copy>p{color:#aab8c9}
 html[data-theme="dark"] .quick-item span,html[data-theme="dark"] .icon{background:#263e54;color:#91d8eb}
+html[data-theme="dark"] .staff-card small{color:#83d6ea}
 html[data-theme="dark"] .photo-glass{box-shadow:0 15px 35px #0005}
 html[data-theme="dark"] .news{box-shadow:0 10px 30px #0003}
 html[data-theme="dark"] .news-link,html[data-theme="dark"] .news-body small,html[data-theme="dark"] .kicker{color:#83d6ea}
 @media(max-width:800px){.menu-toggle{display:grid;place-items:center}.nav-cta{display:none}.links{display:none;position:absolute;top:76px;left:0;right:0;padding:12px;border:1px solid #ffffff50;border-radius:18px;background:rgba(16,43,80,.88);backdrop-filter:blur(20px);box-shadow:0 18px 40px #071c3540;flex-direction:column;align-items:stretch;gap:2px}.links.active{display:flex}.links>a,.dropdown>a{display:block;padding:11px 12px}.dropdown-menu{position:static;width:auto;margin:2px 6px 6px;opacity:1;visibility:visible;transform:none;display:none;background:rgba(255,255,255,.09);box-shadow:none}.dropdown.open .dropdown-menu{display:block}.hero{min-height:720px}.hero-content{padding-top:90px}.float-card{display:none}.stats-grid{grid-template-columns:1fr 1fr;gap:20px}.stat:nth-child(2){border:0}.quick-menu{grid-template-columns:repeat(3,1fr)}.about-grid{grid-template-columns:1fr;gap:35px}.photo-stack{min-height:330px}.cards{grid-template-columns:1fr 1fr}.news-grid{grid-template-columns:1fr 1fr}.gallery-grid{grid-template-columns:repeat(2,1fr)}.news:first-child{grid-column:span 2}.contact-panel{align-items:flex-start;flex-direction:column}.footer-top{flex-direction:column}}
-@media(max-width:520px){.wrap{width:min(100% - 30px,1160px)}nav{height:74px}.brand{font-size:12px}.crest{width:42px;height:42px}h1{letter-spacing:-1.8px}.hero-content{padding:90px 0 130px}.hero-content p{font-size:14px}.stats-grid{padding:22px 8px}.stat b{font-size:30px}.quick-menu{grid-template-columns:repeat(2,1fr);padding:12px}.quick-item{min-height:86px}section{padding:75px 0}.cards,.news-grid,.gallery-grid{grid-template-columns:1fr}.news:first-child{grid-column:auto}.photo-stack{min-height:290px}.about-copy h2{font-size:32px}.values{gap:9px}.value{padding:12px}.contact-panel{padding:30px 24px}.contact-panel h2{font-size:25px}}
+@media(max-width:800px){.cards.staff-cards{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:520px){.wrap{width:min(100% - 30px,1160px)}nav{height:74px}.brand{font-size:12px}.crest{width:42px;height:42px}h1{letter-spacing:-1.8px}.hero-content{padding:90px 0 130px}.hero-content p{font-size:14px}.stats-grid{padding:22px 8px}.stat b{font-size:30px}.quick-menu{grid-template-columns:repeat(2,1fr);padding:12px}.quick-item{min-height:86px}section{padding:75px 0}.cards,.news-grid,.gallery-grid{grid-template-columns:1fr}.cards.staff-cards{grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}.staff-card img{height:170px}.staff-card .card-body{padding:14px 10px 16px}.staff-card h3{font-size:13px}.staff-card small{font-size:9px}.news:first-child{grid-column:auto}.photo-stack{min-height:290px}.about-copy h2{font-size:32px}.values{gap:9px}.value{padding:12px}.contact-panel{padding:30px 24px}.contact-panel h2{font-size:25px}}
 </style>
 </head>
 <body>
@@ -147,7 +151,7 @@ html[data-theme="dark"] .news-link,html[data-theme="dark"] .news-body small,html
   <div class="hero-content">
    <div class="eyebrow"><i class="dot"></i> Sekolah berkarakter · Berprestasi · Inklusif</div>
    <h1>Tempat Tumbuh,<br><span style="color:#9be4f1">Ruang Berprestasi.</span></h1>
-   <p>Membangun generasi yang berprestasi, religius, dan mandiri melalui pembelajaran bermakna, lingkungan yang positif, serta semangat untuk terus berkembang.</p>
+   <p>Tangguh dalam iman dan takwa, unggul dalam prestasi, cakap dalam iptek, dan peduli terhadap lingkungan.</p>
    <div class="actions"><a class="btn primary" href="#tentang">Jelajahi Sekolah&nbsp; ↗</a><a class="btn" href="#program">Kenali Program</a></div>
    <div class="hero-note"><div class="avatars"><span></span><span></span><span></span></div> Bersama belajar, bertumbuh, dan menginspirasi.</div>
   </div>
@@ -179,8 +183,8 @@ html[data-theme="dark"] .news-link,html[data-theme="dark"] .news-body small,html
   </div>
  </div>
  <section id="tentang"><div class="wrap about-grid">
-  <div class="photo-stack"><div class="photo-main"></div><div class="photo-glass"><b>Belajar dengan Bahagia</b><p>Lingkungan yang mendukung potensi, karakter, dan kreativitas setiap murid.</p></div></div>
-  <div class="about-copy"><div class="kicker">Tentang sekolah</div><h2>Mengembangkan potensi, membentuk karakter.</h2><p>SMP Negeri 2 Kesamben berkomitmen menghadirkan pendidikan yang mendorong setiap murid untuk mengenali potensi diri, membangun karakter positif, dan berani meraih cita-cita.</p><p>Dengan semangat PRIMA, sekolah terus menumbuhkan budaya prestasi, nilai religius, kemandirian, serta kepedulian terhadap sesama.</p>
+  <div class="photo-stack"><div class="photo-main"></div><div class="photo-glass"><b>Bertumbuh bersama</b><p>Ruang belajar yang mendukung rasa ingin tahu, kepedulian, dan semangat untuk terus berusaha.</p></div></div>
+  <div class="about-copy"><div class="kicker">Tentang sekolah</div><h2>Ruang belajar untuk tumbuh dan berkembang.</h2><p>SMP Negeri 2 Kesamben menjadi ruang belajar yang mendukung murid untuk tumbuh dengan rasa ingin tahu, kepedulian, dan semangat untuk terus berusaha.</p><p>Dengan semangat PRIMA, sekolah terus menumbuhkan budaya prestasi, nilai religius, kemandirian, serta kepedulian terhadap sesama.</p>
    <div class="values" id="visi-misi"><div class="value"><b>Prestasi</b><span>Berani berkembang dan berkarya.</span></div><div class="value"><b>Religius</b><span>Berakhlak dan saling menghargai.</span></div><div class="value"><b>Mandiri</b><span>Bertanggung jawab dan percaya diri.</span></div><div class="value"><b>Inklusif</b><span>Memberi ruang bagi semua.</span></div></div>
   </div>
  </div></section>
@@ -192,7 +196,20 @@ html[data-theme="dark"] .news-link,html[data-theme="dark"] .news-body small,html
    <?php if (!$programs): ?><p>Informasi program akan segera diperbarui.</p><?php endif; ?>
   </div>
  </div></section>
- <section id="guru"><div class="wrap"><div class="section-head"><div class="kicker">Tim sekolah</div><h2>Guru &amp; staf, mitra tumbuh setiap murid.</h2><p>Tenaga pendidik dan kependidikan mendampingi murid belajar, berkembang, dan berprestasi. Hubungi sekolah untuk informasi lebih lanjut.</p><a class="btn" href="#layanan" style="background:#1d5b91;color:#fff">Hubungi Sekolah</a></div></div></section>
+ <section id="guru"><div class="wrap">
+  <div class="section-head"><div class="kicker">Tim sekolah</div><h2>Guru &amp; staf, mitra tumbuh setiap murid.</h2><p>Kenali guru, tenaga kependidikan, dan staf SMP Negeri 2 Kesamben.</p></div>
+  <div class="cards staff-cards">
+   <?php foreach ($staffMembers as $staff): ?>
+    <article class="card staff-card">
+     <img src="<?php echo $escape($staff['photo']); ?>" alt="Foto <?php echo $escape($staff['name']); ?>" loading="lazy">
+     <div class="card-body"><small><?php echo $escape($staff['position']); ?></small><h3><?php echo $escape($staff['name']); ?></h3>
+      <?php if ($staff['detail'] !== ''): ?><p><?php echo $escape($staff['detail']); ?></p><?php endif; ?>
+     </div>
+    </article>
+   <?php endforeach; ?>
+  </div>
+  <div style="text-align:center;margin-top:30px"><a class="btn" href="#layanan" style="background:#1d5b91;color:#fff">Hubungi Sekolah</a></div>
+ </div></section>
  <section class="programs" id="prestasi"><div class="wrap"><div class="section-head"><div class="kicker">Prestasi murid</div><h2>Ruang untuk berani berkarya.</h2><p>Prestasi tumbuh dari proses, karakter kuat dari kebiasaan baik, dan masa depan dibangun bersama.</p><a class="btn" href="#berita" style="background:#1d5b91;color:#fff">Lihat kabar sekolah</a></div></div></section>
  <section id="agenda"><div class="wrap"><div class="section-head"><div class="kicker">Kalender sekolah</div><h2>Agenda mendatang.</h2><p>Informasi kegiatan dan agenda SMP Negeri 2 Kesamben.</p></div>
   <div class="cards">

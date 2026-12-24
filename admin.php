@@ -18,6 +18,7 @@ if ($csrfToken === '') {
     $csrfToken = bin2hex(random_bytes(32));
     $_SESSION['admin_csrf'] = $csrfToken;
 }
+$submittedCsrfToken = is_string($_POST['csrf_token'] ?? null) ? $_POST['csrf_token'] : '';
 
 function createContentSlug($value) {
     $transliterated = iconv('UTF-8', 'ASCII//TRANSLIT//IGNORE', $value);
@@ -53,27 +54,43 @@ if (!$adminUser && !empty($adminConfig['password_hash'])) {
 $needsSetup = !$adminUser;
 
 if (isset($_POST['logout'])) {
-    session_destroy();
-    header('Location: ' . SPENDABEN_ADMIN_URL);
-    exit;
+    if (hash_equals($csrfToken, $submittedCsrfToken)) {
+        session_destroy();
+        header('Location: ' . SPENDABEN_ADMIN_URL);
+        exit;
+    }
+    $message = 'Token formulir tidak valid. Muat ulang halaman dan coba kembali.';
+    $messageType = 'error';
 }
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && !$needsSetup && isset($_POST['login'])) {
-    $password = $_POST['password'] ?? '';
-    if (!password_verify($password, $adminUser['password_hash'])) {
-        $message = 'Password salah.';
+    if (!hash_equals($csrfToken, $submittedCsrfToken)) {
+        $message = 'Token formulir tidak valid. Muat ulang halaman dan coba kembali.';
         $messageType = 'error';
     } else {
-        session_regenerate_id(true);
-        $_SESSION['admin_authenticated'] = true;
-        $_SESSION['admin_user_id'] = (int)$adminUser['id'];
+        $username = is_string($_POST['username'] ?? null) ? trim($_POST['username']) : '';
+        $password = is_string($_POST['password'] ?? null) ? $_POST['password'] : '';
+        $statement = $db->prepare('SELECT id, username, password_hash FROM admin_users WHERE username = ? LIMIT 1');
+        $statement->execute([$username]);
+        $loginUser = $statement->fetch();
+        if (!$loginUser || !password_verify($password, $loginUser['password_hash'])) {
+            $message = 'Username atau password salah.';
+            $messageType = 'error';
+        } else {
+            session_regenerate_id(true);
+            $_SESSION['admin_authenticated'] = true;
+            $_SESSION['admin_user_id'] = (int)$loginUser['id'];
+        }
     }
 }
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && $needsSetup && isset($_POST['setup'])) {
-    $password = $_POST['password'] ?? '';
-    $confirmation = $_POST['password_confirmation'] ?? '';
-    if (strlen($password) < 8) {
+    $password = is_string($_POST['password'] ?? null) ? $_POST['password'] : '';
+    $confirmation = is_string($_POST['password_confirmation'] ?? null) ? $_POST['password_confirmation'] : '';
+    if (!hash_equals($csrfToken, $submittedCsrfToken)) {
+        $message = 'Token formulir tidak valid. Muat ulang halaman dan coba kembali.';
+        $messageType = 'error';
+    } elseif (strlen($password) < 8) {
         $message = 'Password minimal 8 karakter.';
         $messageType = 'error';
     } elseif ($password !== $confirmation) {
@@ -101,6 +118,83 @@ $authenticated = !empty($_SESSION['admin_authenticated']);
 if ($authenticated && empty($_SESSION['admin_user_id']) && $adminUser) {
     $_SESSION['admin_user_id'] = (int)$adminUser['id'];
 }
+$currentAdminUser = null;
+if ($authenticated) {
+    $statement = $db->prepare('SELECT id, username, password_hash FROM admin_users WHERE id = ? LIMIT 1');
+    $statement->execute([(int)($_SESSION['admin_user_id'] ?? 0)]);
+    $currentAdminUser = $statement->fetch() ?: null;
+    if (!$currentAdminUser) {
+        unset($_SESSION['admin_authenticated'], $_SESSION['admin_user_id']);
+        $authenticated = false;
+        $message = 'Akun admin tidak ditemukan. Silakan masuk kembali.';
+        $messageType = 'error';
+    }
+}
+
+if ($authenticated && $_SERVER['REQUEST_METHOD'] === 'POST'
+    && (isset($_POST['change_password']) || isset($_POST['create_admin']))) {
+    if (!hash_equals($csrfToken, $submittedCsrfToken)) {
+        $message = 'Token formulir tidak valid. Muat ulang halaman dan coba kembali.';
+        $messageType = 'error';
+    } elseif (isset($_POST['change_password'])) {
+        $currentPassword = is_string($_POST['current_password'] ?? null) ? $_POST['current_password'] : '';
+        $newPassword = is_string($_POST['new_password'] ?? null) ? $_POST['new_password'] : '';
+        $confirmation = is_string($_POST['new_password_confirmation'] ?? null) ? $_POST['new_password_confirmation'] : '';
+        if (!password_verify($currentPassword, $currentAdminUser['password_hash'])) {
+            $message = 'Password saat ini salah.';
+            $messageType = 'error';
+        } elseif (strlen($newPassword) < 8) {
+            $message = 'Password baru minimal 8 karakter.';
+            $messageType = 'error';
+        } elseif ($newPassword !== $confirmation) {
+            $message = 'Konfirmasi password baru tidak sama.';
+            $messageType = 'error';
+        } else {
+            try {
+                $statement = $db->prepare('UPDATE admin_users SET password_hash = ? WHERE id = ?');
+                $statement->execute([password_hash($newPassword, PASSWORD_DEFAULT), (int)$currentAdminUser['id']]);
+                session_regenerate_id(true);
+                redirectAfterAdminSave('Password berhasil diperbarui.', 'panel-accounts');
+            } catch (PDOException $exception) {
+                error_log($exception->getMessage());
+                $message = 'Password gagal diperbarui. Coba kembali.';
+                $messageType = 'error';
+            }
+        }
+    } else {
+        $newUsername = is_string($_POST['new_username'] ?? null) ? trim($_POST['new_username']) : '';
+        $newPassword = is_string($_POST['new_admin_password'] ?? null) ? $_POST['new_admin_password'] : '';
+        $confirmation = is_string($_POST['new_admin_password_confirmation'] ?? null) ? $_POST['new_admin_password_confirmation'] : '';
+        if (!preg_match('/^[A-Za-z0-9._-]{3,80}$/', $newUsername)) {
+            $message = 'Username harus 3 sampai 80 karakter dan hanya boleh berisi huruf, angka, titik, garis bawah, atau tanda hubung.';
+            $messageType = 'error';
+        } elseif (strlen($newPassword) < 8) {
+            $message = 'Password admin minimal 8 karakter.';
+            $messageType = 'error';
+        } elseif ($newPassword !== $confirmation) {
+            $message = 'Konfirmasi password admin tidak sama.';
+            $messageType = 'error';
+        } else {
+            try {
+                $statement = $db->prepare('INSERT INTO admin_users (username, password_hash) VALUES (?, ?)');
+                $statement->execute([$newUsername, password_hash($newPassword, PASSWORD_DEFAULT)]);
+                redirectAfterAdminSave('Akun admin berhasil ditambahkan.', 'panel-accounts');
+            } catch (PDOException $exception) {
+                if ($exception->getCode() === '23000') {
+                    $message = 'Username tersebut sudah digunakan.';
+                } else {
+                    error_log($exception->getMessage());
+                    $message = 'Akun admin tidak dapat ditambahkan. Coba kembali.';
+                }
+                $messageType = 'error';
+            }
+        }
+    }
+}
+
+$adminUsers = $authenticated
+    ? $db->query('SELECT id, username, created_at FROM admin_users ORDER BY id')->fetchAll()
+    : [];
 
 $logoConfig = is_readable($logoConfigFile)
     ? json_decode(file_get_contents($logoConfigFile), true)
@@ -136,7 +230,7 @@ if ($authenticated && $_SERVER['REQUEST_METHOD'] === 'POST'
         || isset($_POST['save_event']) || isset($_POST['delete_event'])
         || isset($_POST['save_statistic']) || isset($_POST['delete_statistic'])
         || isset($_POST['delete_hero']))) {
-    if (!hash_equals($csrfToken, $_POST['csrf_token'] ?? '')) {
+    if (!hash_equals($csrfToken, $submittedCsrfToken)) {
         $message = 'Token formulir tidak valid. Muat ulang halaman dan coba kembali.';
         $messageType = 'error';
     } else {
@@ -376,13 +470,13 @@ if ($authenticated && $_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['upl
 }
 
 if ($authenticated && $_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['upload'])
-    && !hash_equals($csrfToken, $_POST['csrf_token'] ?? '')) {
+    && !hash_equals($csrfToken, $submittedCsrfToken)) {
     $message = 'Token formulir tidak valid. Muat ulang halaman dan coba kembali.';
     $messageType = 'error';
 }
 
 if ($authenticated && $_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['upload'])
-    && hash_equals($csrfToken, $_POST['csrf_token'] ?? '')) {
+    && hash_equals($csrfToken, $submittedCsrfToken)) {
     $files = $_FILES['hero_images'] ?? null;
     $validatedFiles = [];
     $allowedTypes = [
@@ -538,7 +632,7 @@ if ($editStatisticId) {
 *{box-sizing:border-box}body{margin:0;min-height:100vh;font-family:Inter,ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif;color:var(--ink);background:linear-gradient(135deg,#dceaf3,#eef5fa)}
 .shell{width:min(980px,calc(100% - 32px));margin:auto;padding:42px 0}.topbar{display:flex;align-items:center;justify-content:space-between;margin-bottom:22px}.brand{display:flex;align-items:center;gap:12px;font-weight:800;color:#153655}.brand span{width:46px;height:46px;border:1px solid #fff;border-radius:15px;background:rgba(255,255,255,.58);backdrop-filter:blur(16px);display:grid;place-items:center;color:#1d5b91}.topbar a,.topbar button{border:1px solid #c9dbe7;border-radius:12px;background:rgba(255,255,255,.72);backdrop-filter:blur(14px);color:#235679;padding:10px 14px;text-decoration:none;font-size:13px;font-weight:700;cursor:pointer}
 .panel{display:grid;grid-template-columns:1fr 1.25fr;gap:18px}.card{border:1px solid rgba(255,255,255,.9);border-radius:24px;background:rgba(255,255,255,.68);box-shadow:0 18px 50px rgba(27,72,105,.12);backdrop-filter:blur(18px);padding:26px}.card h1,.card h2{margin:0 0 8px;color:#153655}.card p{margin:0 0 20px;color:var(--muted);font-size:13px;line-height:1.7}.preview{min-height:330px;border-radius:18px;border:1px solid #fff;background:#cadde9 center/cover no-repeat}.preview-empty{min-height:330px;border-radius:18px;border:1px dashed #9bb7c8;display:grid;place-items:center;text-align:center;padding:30px;color:#607b8e}.message{margin-bottom:16px;padding:12px 14px;border-radius:12px;font-size:13px;border:1px solid}.message.success{background:#edf8f1;color:#27704a;border-color:#b9dec8}.message.error{background:#fff1f1;color:#9b3e3e;border-color:#ecc6c6}.message.info{background:#edf5fb;color:#39698a;border-color:#bdd5e5}
-.admin-nav{display:flex;gap:10px;flex-wrap:wrap;margin:20px 0}.admin-nav a{padding:10px 14px;border:1px solid #fff;border-radius:12px;background:rgba(255,255,255,.65);backdrop-filter:blur(12px);color:#235679;font-size:13px;font-weight:800;text-decoration:none}.cms-section{scroll-margin-top:20px;margin-top:22px;padding:24px;border:1px solid #fff;border-radius:24px;background:rgba(255,255,255,.58);box-shadow:0 16px 40px rgba(27,72,105,.08);backdrop-filter:blur(16px)}.cms-section h2{margin:0 0 8px;color:#153655}.cms-grid{display:grid;grid-template-columns:1fr 1fr;gap:20px}.cms-form{padding:18px;border:1px solid #dfeaf1;border-radius:16px;background:rgba(255,255,255,.72)}.cms-form input[type=text],.cms-form input[type=number],.cms-form input[type=datetime-local],.cms-form select,.cms-form textarea{width:100%;border:1px solid #cad9e4;border-radius:10px;background:#fff;padding:11px;font:inherit}.cms-form textarea{min-height:110px;resize:vertical}.cms-form .check{display:flex;align-items:center;gap:8px}.cms-list{display:grid;gap:10px}.cms-row{padding:14px;border:1px solid #dfeaf1;border-radius:14px;background:rgba(255,255,255,.72)}.cms-row strong{display:block;color:#1b496a}.cms-row p{margin:6px 0;color:var(--muted);font-size:12px;line-height:1.5}.logo-preview,.logo-placeholder{display:grid;width:132px;height:132px;place-items:center;object-fit:contain;padding:12px;border:1px solid #efedf3;border-radius:12px;background:#fff;color:#8c57ef;font-size:48px}.cms-actions{display:flex;gap:8px;align-items:center}.cms-actions a,.cms-actions button{border:1px solid #c9dbe7;border-radius:9px;background:#fff;color:#235679;padding:8px 11px;font-size:12px;font-weight:800;text-decoration:none;cursor:pointer}.cms-actions button{color:#9b3e3e}.hero-image-list{display:grid;grid-template-columns:repeat(2,1fr);gap:10px;margin-top:14px}.hero-image-item{overflow:hidden;border:1px solid #dfeaf1;border-radius:13px;background:#fff}.hero-image-item img{display:block;width:100%;aspect-ratio:16/9;object-fit:cover}.hero-image-item form{padding:8px}.hero-image-item button{width:100%;border:1px solid #e4c5c5;border-radius:9px;background:#fff7f7;color:#9b3e3e;padding:8px;font-weight:800;cursor:pointer}
+.admin-nav{display:flex;gap:10px;flex-wrap:wrap;margin:20px 0}.admin-nav a{padding:10px 14px;border:1px solid #fff;border-radius:12px;background:rgba(255,255,255,.65);backdrop-filter:blur(12px);color:#235679;font-size:13px;font-weight:800;text-decoration:none}.cms-section{scroll-margin-top:20px;margin-top:22px;padding:24px;border:1px solid #fff;border-radius:24px;background:rgba(255,255,255,.58);box-shadow:0 16px 40px rgba(27,72,105,.08);backdrop-filter:blur(16px)}.cms-section h2{margin:0 0 8px;color:#153655}.cms-grid{display:grid;grid-template-columns:1fr 1fr;gap:20px}.cms-form{padding:18px;border:1px solid #dfeaf1;border-radius:16px;background:rgba(255,255,255,.72)}.cms-form input[type=text],.cms-form input[type=password],.cms-form input[type=number],.cms-form input[type=datetime-local],.cms-form select,.cms-form textarea{width:100%;border:1px solid #cad9e4;border-radius:10px;background:#fff;padding:11px;font:inherit}.cms-form textarea{min-height:110px;resize:vertical}.cms-form .check{display:flex;align-items:center;gap:8px}.cms-list{display:grid;gap:10px}.cms-row{padding:14px;border:1px solid #dfeaf1;border-radius:14px;background:rgba(255,255,255,.72)}.cms-row strong{display:block;color:#1b496a}.cms-row p{margin:6px 0;color:var(--muted);font-size:12px;line-height:1.5}.logo-preview,.logo-placeholder{display:grid;width:132px;height:132px;place-items:center;object-fit:contain;padding:12px;border:1px solid #efedf3;border-radius:12px;background:#fff;color:#8c57ef;font-size:48px}.cms-actions{display:flex;gap:8px;align-items:center}.cms-actions a,.cms-actions button{border:1px solid #c9dbe7;border-radius:9px;background:#fff;color:#235679;padding:8px 11px;font-size:12px;font-weight:800;text-decoration:none;cursor:pointer}.cms-actions button{color:#9b3e3e}.hero-image-list{display:grid;grid-template-columns:repeat(2,1fr);gap:10px;margin-top:14px}.hero-image-item{overflow:hidden;border:1px solid #dfeaf1;border-radius:13px;background:#fff}.hero-image-item img{display:block;width:100%;aspect-ratio:16/9;object-fit:cover}.hero-image-item form{padding:8px}.hero-image-item button{width:100%;border:1px solid #e4c5c5;border-radius:9px;background:#fff7f7;color:#9b3e3e;padding:8px;font-weight:800;cursor:pointer}
 label{display:block;margin:14px 0 7px;font-size:12px;font-weight:800;color:#315570}.password-input,input[type=file]{width:100%;border:1px solid #cad9e4;border-radius:12px;background:rgba(255,255,255,.86);padding:12px 13px;font:inherit}input[type=file]{padding:9px}.password-field{position:relative}.password-field .password-input{padding-right:100px}.password-toggle{position:absolute;top:50%;right:9px;transform:translateY(-50%);border:0;border-radius:7px;background:transparent;color:#1d5b91;padding:6px 8px;font:inherit;font-size:12px;font-weight:800;cursor:pointer}.password-toggle:hover{background:#e8f2f8}.submit{width:100%;border:0;border-radius:12px;background:linear-gradient(135deg,#1d5b91,#2d819e);color:white;padding:13px;font-weight:800;cursor:pointer;margin-top:14px}.submit:disabled{opacity:.5;cursor:not-allowed}.login{max-width:420px;margin:10vh auto}.login .card{padding:32px}.login-actions{display:flex;gap:8px}.crop-editor{margin-top:16px}.crop-stage{position:relative;width:100%;aspect-ratio:16/9;overflow:hidden;border:1px solid #c5d8e5;border-radius:16px;background:#102b50;touch-action:none;cursor:grab}.crop-stage.dragging{cursor:grabbing}.crop-stage img{position:absolute;max-width:none;user-select:none;-webkit-user-drag:none;pointer-events:none}.crop-controls{display:flex;align-items:center;gap:12px;margin-top:12px}.crop-controls label{margin:0;white-space:nowrap}.crop-controls input{width:100%;accent-color:#1d5b91}.crop-actions{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-top:12px}.crop-actions .submit{width:auto;margin:0;padding:11px 16px}.crop-help,.crop-status{font-size:12px;color:var(--muted);line-height:1.55}.crop-status{margin:8px 0 0}.crop-status.error{color:#9b3e3e}.crop-nav{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-top:10px}.crop-nav button{border:1px solid #c9dbe7;border-radius:10px;background:rgba(255,255,255,.8);color:#235679;padding:9px 13px;font-weight:700;cursor:pointer}.crop-nav button:disabled{opacity:.45;cursor:not-allowed}.crop-count{font-size:12px;color:#315570;font-weight:800}
 @media(max-width:760px){.panel,.cms-grid{grid-template-columns:1fr}.preview,.preview-empty{min-height:220px}.shell{padding:24px 0}}
 :root{--purple:#8c57ef;--purple-dark:#7040d5;--surface:#fff;--page:#f4f5fa;--text:#514b64;--soft-text:#8a8498}
@@ -603,7 +697,7 @@ html[data-theme="dark"] .login-shell .brand span{background:#202b3d;border-color
 html[data-theme="dark"] .dashboard-topbar{background:rgba(25,34,49,.94);border-bottom-color:#303c50}
 html[data-theme="dark"] .dashboard-welcome{background:linear-gradient(110deg,#1b2535 0%,#1b2535 72%,#30284a 72%,#25243a 100%);border-color:#303c50}
 html[data-theme="dark"] .dashboard-welcome h1,html[data-theme="dark"] .overview-card strong{color:#f0f2f7}
-html[data-theme="dark"] .admin-search,html[data-theme="dark"] .admin-search input,html[data-theme="dark"] .cms-form input[type=text],html[data-theme="dark"] .cms-form input[type=number],html[data-theme="dark"] .cms-form input[type=datetime-local],html[data-theme="dark"] .cms-form select,html[data-theme="dark"] .cms-form textarea,html[data-theme="dark"] .password-input,html[data-theme="dark"] input[type=file]{background:#121a27;border-color:#3a465b;color:#e5e9f1}
+html[data-theme="dark"] .admin-search,html[data-theme="dark"] .admin-search input,html[data-theme="dark"] .cms-form input[type=text],html[data-theme="dark"] .cms-form input[type=password],html[data-theme="dark"] .cms-form input[type=number],html[data-theme="dark"] .cms-form input[type=datetime-local],html[data-theme="dark"] .cms-form select,html[data-theme="dark"] .cms-form textarea,html[data-theme="dark"] .password-input,html[data-theme="dark"] input[type=file]{background:#121a27;border-color:#3a465b;color:#e5e9f1}
 html[data-theme="dark"] .password-toggle{color:#c5a6ff}
 html[data-theme="dark"] .password-toggle:hover{background:#30284a}
 html[data-theme="dark"] .cms-form label,html[data-theme="dark"] label,html[data-theme="dark"] .crop-count{color:#c3ccda}
@@ -636,9 +730,10 @@ html[data-theme="dark"] .message.error{background:#3a2428;color:#ffc0c0;border-c
  <div class="login">
   <div class="card">
    <h1><?php echo $needsSetup ? 'Buat Password Admin' : 'Masuk Admin'; ?></h1>
-   <p><?php echo $needsSetup ? 'Atur password pertama kali untuk melindungi panel upload.' : 'Masukkan password untuk mengelola banner sekolah.'; ?></p>
+   <p><?php echo $needsSetup ? 'Atur password pertama kali untuk melindungi panel upload.' : 'Masukkan username dan password akun admin.'; ?></p>
    <?php if ($message): ?><div class="message <?php echo htmlspecialchars($messageType); ?>"><?php echo htmlspecialchars($message); ?></div><?php endif; ?>
    <form method="post">
+    <input type="hidden" name="csrf_token" value="<?php echo htmlspecialchars($csrfToken, ENT_QUOTES, 'UTF-8'); ?>">
     <?php if ($needsSetup): ?>
      <label for="password">Password baru</label>
      <div class="password-field">
@@ -652,9 +747,11 @@ html[data-theme="dark"] .message.error{background:#3a2428;color:#ffc0c0;border-c
      </div>
      <button class="submit" name="setup" type="submit">Buat Password &amp; Masuk</button>
     <?php else: ?>
+     <label for="username">Username</label>
+     <input class="password-input" id="username" name="username" type="text" maxlength="80" autocomplete="username" required>
      <label for="password">Password</label>
      <div class="password-field">
-      <input class="password-input" id="password" name="password" type="password" required>
+      <input class="password-input" id="password" name="password" type="password" autocomplete="current-password" required>
       <button class="password-toggle" type="button" data-target="password" aria-label="Tampilkan password" aria-controls="password" aria-pressed="false">Tampilkan</button>
      </div>
      <button class="submit" name="login" type="submit">Masuk</button>
@@ -678,10 +775,14 @@ html[data-theme="dark"] .message.error{background:#3a2428;color:#ffc0c0;border-c
    <a href="#panel-programs"><span>▤</span>Program Sekolah</a>
    <a href="#panel-news"><span>▣</span>Berita</a>
    <a href="#panel-events"><span>◷</span>Agenda</a>
+   <a href="#panel-accounts"><span>♙</span>Akun Admin</a>
   </nav>
   <div class="sidebar-bottom">
    <a href="index.php"><span>↗</span>Lihat Website</a>
-   <form method="post"><button name="logout" type="submit"><span>⇥</span>Keluar</button></form>
+   <form method="post">
+    <input type="hidden" name="csrf_token" value="<?php echo $escape($csrfToken); ?>">
+    <button name="logout" type="submit"><span>⇥</span>Keluar</button>
+   </form>
   </div>
  </aside>
  <button class="sidebar-overlay" id="sidebarOverlay" type="button" aria-label="Tutup menu"></button>
@@ -951,6 +1052,43 @@ html[data-theme="dark"] .message.error{background:#3a2428;color:#ffc0c0;border-c
      <?php endforeach; ?>
      <?php if (!$eventRows): ?><p>Belum ada agenda.</p><?php endif; ?>
     </div>
+   </div>
+  </section>
+  <section class="cms-section" id="panel-accounts">
+   <h2>Kelola Akun Admin</h2>
+   <p>Setiap akun admin memiliki akses penuh untuk mengelola website.</p>
+   <div class="cms-grid">
+    <form class="cms-form" method="post" action="#panel-accounts">
+     <input type="hidden" name="csrf_token" value="<?php echo $escape($csrfToken); ?>">
+     <h3>Ganti password Anda</h3>
+     <label for="current_password">Password saat ini</label>
+     <input id="current_password" name="current_password" type="password" autocomplete="current-password" required>
+     <label for="new_password">Password baru</label>
+     <input id="new_password" name="new_password" type="password" minlength="8" autocomplete="new-password" required>
+     <label for="new_password_confirmation">Konfirmasi password baru</label>
+     <input id="new_password_confirmation" name="new_password_confirmation" type="password" minlength="8" autocomplete="new-password" required>
+     <button class="submit" name="change_password" type="submit">Perbarui Password</button>
+    </form>
+    <form class="cms-form" method="post" action="#panel-accounts">
+     <input type="hidden" name="csrf_token" value="<?php echo $escape($csrfToken); ?>">
+     <h3>Tambah akun admin</h3>
+     <label for="new_username">Username</label>
+     <input id="new_username" name="new_username" type="text" minlength="3" maxlength="80" pattern="[A-Za-z0-9._\-]{3,80}" autocomplete="off" required>
+     <label for="new_admin_password">Password awal</label>
+     <input id="new_admin_password" name="new_admin_password" type="password" minlength="8" autocomplete="new-password" required>
+     <label for="new_admin_password_confirmation">Konfirmasi password awal</label>
+     <input id="new_admin_password_confirmation" name="new_admin_password_confirmation" type="password" minlength="8" autocomplete="new-password" required>
+     <button class="submit" name="create_admin" type="submit">Tambah Admin</button>
+    </form>
+   </div>
+   <h3>Daftar akun</h3>
+   <div class="cms-list">
+    <?php foreach ($adminUsers as $adminAccount): ?>
+     <article class="cms-row">
+      <strong><?php echo $escape($adminAccount['username']); ?><?php if ((int)$adminAccount['id'] === (int)$currentAdminUser['id']): ?> · Akun Anda<?php endif; ?></strong>
+      <p>Dibuat <?php echo $escape(date('d M Y', strtotime($adminAccount['created_at']))); ?></p>
+     </article>
+    <?php endforeach; ?>
    </div>
   </section>
    </div>
