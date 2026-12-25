@@ -92,6 +92,26 @@ CREATE TABLE IF NOT EXISTS school_statistics (
   KEY idx_school_statistics_published_order (is_published, sort_order, id)
 ) ENGINE=InnoDB;
 
+CREATE TABLE IF NOT EXISTS school_staff (
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  category ENUM('guru', 'tenaga_kependidikan') NOT NULL,
+  name VARCHAR(180) NOT NULL,
+  position VARCHAR(180) NOT NULL,
+  detail VARCHAR(255) DEFAULT NULL,
+  photo VARCHAR(500) NOT NULL,
+  sort_order INT UNSIGNED NOT NULL DEFAULT 0,
+  created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (id),
+  KEY idx_school_staff_category_order (category, sort_order, id)
+) ENGINE=InnoDB;
+
+CREATE TABLE IF NOT EXISTS school_staff_migrations (
+  migration_key VARCHAR(80) NOT NULL,
+  applied_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (migration_key)
+) ENGINE=InnoDB;
+
 INSERT INTO school_statistics (label, amount, unit, sort_order)
 SELECT 'Jumlah Siswa', NULL, 'siswa', 1
 WHERE NOT EXISTS (SELECT 1 FROM school_statistics WHERE label = 'Jumlah Siswa');

@@ -6,6 +6,7 @@ if (!defined('SPENDABEN_ADMIN_ENTRY') || !defined('SPENDABEN_ADMIN_URL')) {
 
 session_start();
 require_once __DIR__ . '/includes/db.php';
+require_once __DIR__ . '/includes/staff_repository.php';
 $db = spendabenDb();
 
 $adminConfigFile = __DIR__ . '/admin_config.json';
@@ -131,6 +132,10 @@ if ($authenticated) {
     }
 }
 
+if ($authenticated) {
+    spendabenEnsureStaffData($db);
+}
+
 if ($authenticated && $_SERVER['REQUEST_METHOD'] === 'POST'
     && (isset($_POST['change_password']) || isset($_POST['create_admin']))) {
     if (!hash_equals($csrfToken, $submittedCsrfToken)) {
@@ -225,7 +230,8 @@ if ($activeHeroCount === 0 && $legacyImages) {
 }
 
 if ($authenticated && $_SERVER['REQUEST_METHOD'] === 'POST'
-    && (isset($_POST['save_program']) || isset($_POST['delete_program'])
+    && (isset($_POST['save_staff']) || isset($_POST['delete_staff'])
+        || isset($_POST['save_program']) || isset($_POST['delete_program'])
         || isset($_POST['save_news']) || isset($_POST['delete_news'])
         || isset($_POST['save_event']) || isset($_POST['delete_event'])
         || isset($_POST['save_statistic']) || isset($_POST['delete_statistic'])
@@ -234,8 +240,101 @@ if ($authenticated && $_SERVER['REQUEST_METHOD'] === 'POST'
         $message = 'Token formulir tidak valid. Muat ulang halaman dan coba kembali.';
         $messageType = 'error';
     } else {
+        $newStaffPhotoPath = '';
         try {
-            if (isset($_POST['delete_hero'])) {
+            if (isset($_POST['save_staff'])) {
+                $id = filter_var($_POST['id'] ?? 0, FILTER_VALIDATE_INT) ?: 0;
+                $name = is_string($_POST['name'] ?? null) ? trim($_POST['name']) : '';
+                $position = is_string($_POST['position'] ?? null) ? trim($_POST['position']) : '';
+                $detail = is_string($_POST['detail'] ?? null) ? trim($_POST['detail']) : '';
+                $category = is_string($_POST['category'] ?? null) ? $_POST['category'] : '';
+                $sortOrderInput = is_string($_POST['sort_order'] ?? null) ? $_POST['sort_order'] : '';
+                $sortOrder = filter_var($sortOrderInput, FILTER_VALIDATE_INT, ['options' => ['min_range' => 0]]);
+                if ($name === '' || $position === '' || !in_array($category, ['guru', 'tenaga_kependidikan'], true)) {
+                    throw new InvalidArgumentException('Nama, jabatan, dan kategori staf wajib diisi.');
+                }
+                $textLength = static function ($value) {
+                    $length = preg_match_all('/./us', $value);
+                    return $length === false ? strlen($value) : $length;
+                };
+                $nameLength = $textLength($name);
+                $positionLength = $textLength($position);
+                $detailLength = $textLength($detail);
+                if ($nameLength > 180 || $positionLength > 180 || $detailLength > 255) {
+                    throw new InvalidArgumentException('Salah satu field melebihi panjang maksimal.');
+                }
+                if ($sortOrder === false) {
+                    throw new InvalidArgumentException('Urutan tampil harus berupa angka nol atau lebih.');
+                }
+
+                $existingPhoto = '';
+                if ($id > 0) {
+                    $statement = $db->prepare('SELECT photo FROM school_staff WHERE id = ?');
+                    $statement->execute([$id]);
+                    $existingPhoto = $statement->fetchColumn();
+                    if ($existingPhoto === false) {
+                        throw new InvalidArgumentException('Data guru atau tenaga kependidikan tidak ditemukan.');
+                    }
+                }
+
+                $photoPath = $existingPhoto;
+                $photoFile = $_FILES['photo'] ?? [];
+                if (($photoFile['error'] ?? UPLOAD_ERR_NO_FILE) !== UPLOAD_ERR_NO_FILE) {
+                    $newStaffPhotoPath = spendabenUploadStaffPhoto($photoFile);
+                    $photoPath = $newStaffPhotoPath;
+                } elseif ($id === 0) {
+                    throw new InvalidArgumentException('Foto wajib diunggah untuk data staf baru.');
+                }
+
+                if ($id > 0) {
+                    $statement = $db->prepare(
+                        'UPDATE school_staff
+                         SET category = ?, name = ?, position = ?, detail = ?, photo = ?, sort_order = ?
+                         WHERE id = ?'
+                    );
+                    $statement->execute([
+                        $category,
+                        $name,
+                        $position,
+                        $detail === '' ? null : $detail,
+                        $photoPath,
+                        $sortOrder,
+                        $id
+                    ]);
+                } else {
+                    $statement = $db->prepare(
+                        'INSERT INTO school_staff (category, name, position, detail, photo, sort_order)
+                         VALUES (?, ?, ?, ?, ?, ?)'
+                    );
+                    $statement->execute([
+                        $category,
+                        $name,
+                        $position,
+                        $detail === '' ? null : $detail,
+                        $photoPath,
+                        $sortOrder
+                    ]);
+                }
+                if ($newStaffPhotoPath !== '' && $existingPhoto !== '') {
+                    spendabenDeleteUnusedStaffPhoto($db, $existingPhoto);
+                }
+                redirectAfterAdminSave('Data guru dan tenaga kependidikan berhasil disimpan.', 'panel-staff');
+            } elseif (isset($_POST['delete_staff'])) {
+                $id = filter_var($_POST['id'] ?? 0, FILTER_VALIDATE_INT);
+                if (!$id) {
+                    throw new InvalidArgumentException('Data staf tidak valid.');
+                }
+                $statement = $db->prepare('SELECT photo FROM school_staff WHERE id = ?');
+                $statement->execute([$id]);
+                $photoPath = $statement->fetchColumn();
+                if ($photoPath === false) {
+                    throw new InvalidArgumentException('Data staf tidak ditemukan.');
+                }
+                $statement = $db->prepare('DELETE FROM school_staff WHERE id = ?');
+                $statement->execute([$id]);
+                spendabenDeleteUnusedStaffPhoto($db, $photoPath);
+                redirectAfterAdminSave('Data staf berhasil dihapus.', 'panel-staff');
+            } elseif (isset($_POST['delete_hero'])) {
                 $id = filter_var($_POST['id'] ?? 0, FILTER_VALIDATE_INT);
                 if (!$id) {
                     throw new InvalidArgumentException('Gambar hero tidak valid.');
@@ -386,11 +485,25 @@ if ($authenticated && $_SERVER['REQUEST_METHOD'] === 'POST'
                 redirectAfterAdminSave('Statistik sekolah berhasil dihapus.', 'panel-statistics');
             }
         } catch (InvalidArgumentException $exception) {
+            if ($newStaffPhotoPath !== '') {
+                spendabenRemoveStaffPhotoFile($newStaffPhotoPath);
+            }
             $message = $exception->getMessage();
             $messageType = 'error';
         } catch (PDOException $exception) {
+            if ($newStaffPhotoPath !== '') {
+                spendabenRemoveStaffPhotoFile($newStaffPhotoPath);
+            }
             error_log($exception->getMessage());
-            $message = 'Perubahan tidak dapat disimpan. Periksa apakah judul atau slug sudah dipakai.';
+            $message = isset($_POST['save_staff']) || isset($_POST['delete_staff'])
+                ? 'Data guru atau tenaga kependidikan tidak dapat disimpan.'
+                : 'Perubahan tidak dapat disimpan. Periksa apakah judul atau slug sudah dipakai.';
+            $messageType = 'error';
+        } catch (RuntimeException $exception) {
+            if ($newStaffPhotoPath !== '') {
+                spendabenRemoveStaffPhotoFile($newStaffPhotoPath);
+            }
+            $message = $exception->getMessage();
             $messageType = 'error';
         }
     }
@@ -580,6 +693,13 @@ $programRows = $db->query('SELECT id, title, description, icon, sort_order, is_p
 $newsRows = $db->query('SELECT id, title, category, excerpt, content, status FROM school_news ORDER BY created_at DESC, id DESC LIMIT 50')->fetchAll();
 $eventRows = $db->query('SELECT id, title, description, location, starts_at, ends_at, status FROM school_events ORDER BY starts_at DESC, id DESC LIMIT 50')->fetchAll();
 $statisticRows = $db->query('SELECT id, label, amount, unit, sort_order, is_published FROM school_statistics ORDER BY sort_order, id')->fetchAll();
+$staffRows = $authenticated
+    ? $db->query(
+        "SELECT id, category, name, position, detail, photo, sort_order
+         FROM school_staff
+         ORDER BY FIELD(category, 'guru', 'tenaga_kependidikan'), sort_order, id"
+    )->fetchAll()
+    : [];
 $dashboardCounts = $db->query(
     "SELECT
         (SELECT COUNT(*) FROM hero_banners WHERE is_active = 1) AS heroes,
@@ -619,6 +739,29 @@ if ($editStatisticId) {
     $statement->execute([$editStatisticId]);
     $statisticToEdit = $statement->fetch() ?: $statisticToEdit;
 }
+
+$staffToEdit = [
+    'id' => 0,
+    'category' => 'guru',
+    'name' => '',
+    'position' => '',
+    'detail' => '',
+    'photo' => '',
+    'sort_order' => 0
+];
+foreach ($staffRows as $staffRow) {
+    if ($staffRow['category'] === 'guru') {
+        $staffToEdit['sort_order'] = max($staffToEdit['sort_order'], (int)$staffRow['sort_order'] + 1);
+    }
+}
+$editStaffId = filter_input(INPUT_GET, 'edit_staff', FILTER_VALIDATE_INT);
+if ($editStaffId) {
+    $statement = $db->prepare(
+        'SELECT id, category, name, position, detail, photo, sort_order FROM school_staff WHERE id = ?'
+    );
+    $statement->execute([$editStaffId]);
+    $staffToEdit = $statement->fetch() ?: $staffToEdit;
+}
 ?>
 <!DOCTYPE html>
 <html lang="id">
@@ -630,9 +773,11 @@ if ($editStatisticId) {
 <style>
 :root{--navy:#102b50;--blue:#1d5b91;--ink:#18304b;--muted:#63758a}
 *{box-sizing:border-box}body{margin:0;min-height:100vh;font-family:Inter,ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif;color:var(--ink);background:linear-gradient(135deg,#dceaf3,#eef5fa)}
+[hidden]{display:none!important}
 .shell{width:min(980px,calc(100% - 32px));margin:auto;padding:42px 0}.topbar{display:flex;align-items:center;justify-content:space-between;margin-bottom:22px}.brand{display:flex;align-items:center;gap:12px;font-weight:800;color:#153655}.brand span{width:46px;height:46px;border:1px solid #fff;border-radius:15px;background:rgba(255,255,255,.58);backdrop-filter:blur(16px);display:grid;place-items:center;color:#1d5b91}.topbar a,.topbar button{border:1px solid #c9dbe7;border-radius:12px;background:rgba(255,255,255,.72);backdrop-filter:blur(14px);color:#235679;padding:10px 14px;text-decoration:none;font-size:13px;font-weight:700;cursor:pointer}
 .panel{display:grid;grid-template-columns:1fr 1.25fr;gap:18px}.card{border:1px solid rgba(255,255,255,.9);border-radius:24px;background:rgba(255,255,255,.68);box-shadow:0 18px 50px rgba(27,72,105,.12);backdrop-filter:blur(18px);padding:26px}.card h1,.card h2{margin:0 0 8px;color:#153655}.card p{margin:0 0 20px;color:var(--muted);font-size:13px;line-height:1.7}.preview{min-height:330px;border-radius:18px;border:1px solid #fff;background:#cadde9 center/cover no-repeat}.preview-empty{min-height:330px;border-radius:18px;border:1px dashed #9bb7c8;display:grid;place-items:center;text-align:center;padding:30px;color:#607b8e}.message{margin-bottom:16px;padding:12px 14px;border-radius:12px;font-size:13px;border:1px solid}.message.success{background:#edf8f1;color:#27704a;border-color:#b9dec8}.message.error{background:#fff1f1;color:#9b3e3e;border-color:#ecc6c6}.message.info{background:#edf5fb;color:#39698a;border-color:#bdd5e5}
-.admin-nav{display:flex;gap:10px;flex-wrap:wrap;margin:20px 0}.admin-nav a{padding:10px 14px;border:1px solid #fff;border-radius:12px;background:rgba(255,255,255,.65);backdrop-filter:blur(12px);color:#235679;font-size:13px;font-weight:800;text-decoration:none}.cms-section{scroll-margin-top:20px;margin-top:22px;padding:24px;border:1px solid #fff;border-radius:24px;background:rgba(255,255,255,.58);box-shadow:0 16px 40px rgba(27,72,105,.08);backdrop-filter:blur(16px)}.cms-section h2{margin:0 0 8px;color:#153655}.cms-grid{display:grid;grid-template-columns:1fr 1fr;gap:20px}.cms-form{padding:18px;border:1px solid #dfeaf1;border-radius:16px;background:rgba(255,255,255,.72)}.cms-form input[type=text],.cms-form input[type=password],.cms-form input[type=number],.cms-form input[type=datetime-local],.cms-form select,.cms-form textarea{width:100%;border:1px solid #cad9e4;border-radius:10px;background:#fff;padding:11px;font:inherit}.cms-form textarea{min-height:110px;resize:vertical}.cms-form .check{display:flex;align-items:center;gap:8px}.cms-list{display:grid;gap:10px}.cms-row{padding:14px;border:1px solid #dfeaf1;border-radius:14px;background:rgba(255,255,255,.72)}.cms-row strong{display:block;color:#1b496a}.cms-row p{margin:6px 0;color:var(--muted);font-size:12px;line-height:1.5}.logo-preview,.logo-placeholder{display:grid;width:132px;height:132px;place-items:center;object-fit:contain;padding:12px;border:1px solid #efedf3;border-radius:12px;background:#fff;color:#8c57ef;font-size:48px}.cms-actions{display:flex;gap:8px;align-items:center}.cms-actions a,.cms-actions button{border:1px solid #c9dbe7;border-radius:9px;background:#fff;color:#235679;padding:8px 11px;font-size:12px;font-weight:800;text-decoration:none;cursor:pointer}.cms-actions button{color:#9b3e3e}.hero-image-list{display:grid;grid-template-columns:repeat(2,1fr);gap:10px;margin-top:14px}.hero-image-item{overflow:hidden;border:1px solid #dfeaf1;border-radius:13px;background:#fff}.hero-image-item img{display:block;width:100%;aspect-ratio:16/9;object-fit:cover}.hero-image-item form{padding:8px}.hero-image-item button{width:100%;border:1px solid #e4c5c5;border-radius:9px;background:#fff7f7;color:#9b3e3e;padding:8px;font-weight:800;cursor:pointer}
+.admin-nav{display:flex;gap:10px;flex-wrap:wrap;margin:20px 0}.admin-nav a{padding:10px 14px;border:1px solid #fff;border-radius:12px;background:rgba(255,255,255,.65);backdrop-filter:blur(12px);color:#235679;font-size:13px;font-weight:800;text-decoration:none}.cms-section{scroll-margin-top:20px;margin-top:22px;padding:24px;border:1px solid #fff;border-radius:24px;background:rgba(255,255,255,.58);box-shadow:0 16px 40px rgba(27,72,105,.08);backdrop-filter:blur(16px)}.cms-section h2{margin:0 0 8px;color:#153655}.cms-grid{display:grid;grid-template-columns:1fr 1fr;gap:20px}.cms-form{padding:18px;border:1px solid #dfeaf1;border-radius:16px;background:rgba(255,255,255,.72)}.cms-form input[type=text],.cms-form input[type=password],.cms-form input[type=number],.cms-form input[type=datetime-local],.cms-form select,.cms-form textarea{width:100%;border:1px solid #cad9e4;border-radius:10px;background:#fff;padding:11px;font:inherit}.cms-form textarea{min-height:110px;resize:vertical}.cms-form .check{display:flex;align-items:center;gap:8px}.cms-list{display:grid;gap:10px}.cms-row{padding:14px;border:1px solid #dfeaf1;border-radius:14px;background:rgba(255,255,255,.72)}.cms-row strong{display:block;color:#1b496a}.cms-row p{margin:6px 0;color:var(--muted);font-size:12px;line-height:1.5}.logo-preview,.logo-placeholder{display:grid;width:132px;height:132px;place-items:center;object-fit:contain;padding:12px;border:1px solid #efedf3;border-radius:12px;background:#fff;color:#8c57ef;font-size:48px}.cms-actions{display:flex;gap:8px;align-items:center}.cms-actions a,.cms-actions button{border:1px solid #c9dbe7;border-radius:9px;background:#fff;color:#235679;padding:8px 11px;font-size:12px;font-weight:800;text-decoration:none;cursor:pointer}.cms-actions button{color:#9b3e3e}.cms-actions form{margin:0}.cms-table-wrap{width:100%;min-width:0;max-width:100%;overflow-x:auto;border:1px solid #efedf3;border-radius:11px;background:#fff}.cms-table{width:100%;min-width:540px;border-collapse:collapse;text-align:left;font-size:12px}.cms-table th,.cms-table td{padding:12px 14px;border-bottom:1px solid #efedf3;vertical-align:middle}.cms-table th{background:#f8f7fb;color:#8a8498;font-size:10px;letter-spacing:.6px;text-transform:uppercase;white-space:nowrap}.cms-table tbody tr:last-child td{border-bottom:0}.cms-table tbody tr:hover{background:#faf9fd}.cms-table td:first-child{color:#514b64;font-weight:700}.cms-table .table-description{min-width:190px;max-width:320px;white-space:normal;color:#8a8498;font-weight:400}.cms-table .cms-actions{flex-wrap:nowrap}.table-status{display:inline-block;padding:5px 8px;border-radius:999px;background:#f0edf5;color:#716b7e;font-size:10px;font-weight:800;white-space:nowrap}.table-status.active{background:#e8f8e9;color:#438d3c}.table-status.draft{background:#fff3dc;color:#a67817}.hero-table-image{display:block;width:126px;aspect-ratio:16/9;object-fit:cover;border-radius:7px}.hero-image-list{margin-top:14px}
+.staff-table-image{width:46px;height:58px;object-fit:cover;border-radius:7px}
 label{display:block;margin:14px 0 7px;font-size:12px;font-weight:800;color:#315570}.password-input,input[type=file]{width:100%;border:1px solid #cad9e4;border-radius:12px;background:rgba(255,255,255,.86);padding:12px 13px;font:inherit}input[type=file]{padding:9px}.password-field{position:relative}.password-field .password-input{padding-right:100px}.password-toggle{position:absolute;top:50%;right:9px;transform:translateY(-50%);border:0;border-radius:7px;background:transparent;color:#1d5b91;padding:6px 8px;font:inherit;font-size:12px;font-weight:800;cursor:pointer}.password-toggle:hover{background:#e8f2f8}.submit{width:100%;border:0;border-radius:12px;background:linear-gradient(135deg,#1d5b91,#2d819e);color:white;padding:13px;font-weight:800;cursor:pointer;margin-top:14px}.submit:disabled{opacity:.5;cursor:not-allowed}.login{max-width:420px;margin:10vh auto}.login .card{padding:32px}.login-actions{display:flex;gap:8px}.crop-editor{margin-top:16px}.crop-stage{position:relative;width:100%;aspect-ratio:16/9;overflow:hidden;border:1px solid #c5d8e5;border-radius:16px;background:#102b50;touch-action:none;cursor:grab}.crop-stage.dragging{cursor:grabbing}.crop-stage img{position:absolute;max-width:none;user-select:none;-webkit-user-drag:none;pointer-events:none}.crop-controls{display:flex;align-items:center;gap:12px;margin-top:12px}.crop-controls label{margin:0;white-space:nowrap}.crop-controls input{width:100%;accent-color:#1d5b91}.crop-actions{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-top:12px}.crop-actions .submit{width:auto;margin:0;padding:11px 16px}.crop-help,.crop-status{font-size:12px;color:var(--muted);line-height:1.55}.crop-status{margin:8px 0 0}.crop-status.error{color:#9b3e3e}.crop-nav{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-top:10px}.crop-nav button{border:1px solid #c9dbe7;border-radius:10px;background:rgba(255,255,255,.8);color:#235679;padding:9px 13px;font-weight:700;cursor:pointer}.crop-nav button:disabled{opacity:.45;cursor:not-allowed}.crop-count{font-size:12px;color:#315570;font-weight:800}
 @media(max-width:760px){.panel,.cms-grid{grid-template-columns:1fr}.preview,.preview-empty{min-height:220px}.shell{padding:24px 0}}
 :root{--purple:#8c57ef;--purple-dark:#7040d5;--surface:#fff;--page:#f4f5fa;--text:#514b64;--soft-text:#8a8498}
@@ -679,7 +824,7 @@ body{min-height:100vh;background:var(--page);color:var(--text)}
 .overview-card:nth-child(2) .overview-icon{background:#e8f8e9;color:#55ba4b}.overview-card:nth-child(3) .overview-icon{background:#fff3dc;color:#e6a51a}.overview-card:nth-child(4) .overview-icon{background:#e6f6ff;color:#22a6d6}
 .overview-card small{display:block;color:#9a95a4;font-size:11px}.overview-card strong{display:block;margin-top:3px;color:#514b64;font-size:22px}
 .admin-nav{margin:0 0 18px}.admin-nav a{border:1px solid #e7e4ed;border-radius:9px;background:#fff;backdrop-filter:none;color:#655f72;font-size:12px}.admin-nav a:hover{border-color:#b99af4;color:var(--purple-dark)}
-.panel{grid-template-columns:1fr 1.15fr;gap:16px;scroll-margin-top:86px}.card,.cms-section{border:1px solid #fff;border-radius:14px;background:#fff;backdrop-filter:none;box-shadow:0 3px 14px #3125530c}.card{padding:22px}.card h1,.card h2,.cms-section h2{color:#514b64}.card p,.cms-section>p{color:#8a8498}.cms-section{margin-top:18px;padding:22px;scroll-margin-top:86px}.cms-form,.cms-row{border-color:#efedf3;border-radius:11px;background:#fff}.cms-form input[type=text],.cms-form input[type=number],.cms-form input[type=datetime-local],.cms-form select,.cms-form textarea{border-color:#dedbe6;border-radius:8px}.cms-row strong{color:#514b64}.cms-actions a,.cms-actions button{border-color:#e4e1eb;border-radius:7px}.submit{border-radius:8px;background:var(--purple);box-shadow:0 3px 8px #8c57ef2e}.submit:hover{background:var(--purple-dark)}
+.panel{grid-template-columns:1fr 1.15fr;gap:16px;scroll-margin-top:86px}.panel>*,.cms-grid>*{min-width:0}.card,.cms-section{border:1px solid #fff;border-radius:14px;background:#fff;backdrop-filter:none;box-shadow:0 3px 14px #3125530c}.card{padding:22px}.card h1,.card h2,.cms-section h2{color:#514b64}.card p,.cms-section>p{color:#8a8498}.cms-section{margin-top:18px;padding:22px;scroll-margin-top:86px}.cms-form,.cms-row{border-color:#efedf3;border-radius:11px;background:#fff}.cms-form input[type=text],.cms-form input[type=number],.cms-form input[type=datetime-local],.cms-form select,.cms-form textarea{border-color:#dedbe6;border-radius:8px}.cms-row strong{color:#514b64}.cms-actions a,.cms-actions button{border-color:#e4e1eb;border-radius:7px}.submit{border-radius:8px;background:var(--purple);box-shadow:0 3px 8px #8c57ef2e}.submit:hover{background:var(--purple-dark)}
 .message{border-radius:9px}.login{margin:5vh auto}.login-shell .topbar{display:flex}.login .card{border-radius:14px;background:#fff;backdrop-filter:none}
 @media(max-width:1100px){.overview-grid{grid-template-columns:repeat(2,1fr)}}
 @media(max-width:850px){.sidebar{position:fixed;left:0;transform:translateX(-100%);box-shadow:12px 0 28px #1711261c}.admin-layout.sidebar-open .sidebar{transform:translateX(0)}.admin-layout.sidebar-open .sidebar-overlay{position:fixed;inset:0;z-index:25;display:block;border:0;background:#17112666}.sidebar-toggle{display:block}.main-content{padding:20px 16px 36px}.dashboard-topbar{padding:0 16px}.db-status{display:none}}
@@ -687,6 +832,15 @@ body{min-height:100vh;background:var(--page);color:var(--text)}
 html[data-theme="dark"]{color-scheme:dark;--page:#111827;--text:#e5e9f1;--soft-text:#aab4c3;--muted:#aab4c3;--surface:#1b2535}
 html[data-theme="dark"] body{background:var(--page);color:var(--text)}
 html[data-theme="dark"] .sidebar,html[data-theme="dark"] .dashboard-topbar,html[data-theme="dark"] .card,html[data-theme="dark"] .cms-section,html[data-theme="dark"] .cms-form,html[data-theme="dark"] .cms-row,html[data-theme="dark"] .overview-card,html[data-theme="dark"] .hero-image-item,html[data-theme="dark"] .login .card{background:#1b2535;border-color:#303c50}
+html[data-theme="dark"] .cms-table-wrap{background:#1b2535;border-color:#303c50}
+html[data-theme="dark"] .cms-table th,html[data-theme="dark"] .cms-table td{border-color:#303c50}
+html[data-theme="dark"] .cms-table th{background:#202b3d;color:#aab4c3}
+html[data-theme="dark"] .cms-table tbody tr:hover{background:#202b3d}
+html[data-theme="dark"] .cms-table td:first-child{color:#e5e9f1}
+html[data-theme="dark"] .cms-table .table-description{color:#aab4c3}
+html[data-theme="dark"] .table-status{background:#303648;color:#d0c8e0}
+html[data-theme="dark"] .table-status.active{background:#203a31;color:#83d991}
+html[data-theme="dark"] .table-status.draft{background:#403721;color:#f0c45f}
 html[data-theme="dark"] .sidebar{border-right-color:#303c50}
 html[data-theme="dark"] .sidebar-brand,html[data-theme="dark"] .sidebar-nav a,html[data-theme="dark"] .sidebar-bottom a,html[data-theme="dark"] .sidebar-bottom button,html[data-theme="dark"] .card h1,html[data-theme="dark"] .card h2,html[data-theme="dark"] .cms-section h2,html[data-theme="dark"] .cms-row strong{color:#e5e9f1}
 html[data-theme="dark"] .sidebar-section,html[data-theme="dark"] .sidebar-bottom,html[data-theme="dark"] .db-status,html[data-theme="dark"] .overview-card small,html[data-theme="dark"] .card p,html[data-theme="dark"] .cms-section>p,html[data-theme="dark"] .cms-row p{color:#aab4c3}
@@ -772,6 +926,7 @@ html[data-theme="dark"] .message.error{background:#3a2428;color:#ffc0c0;border-c
    <a href="#panel-logo"><span>✦</span>Logo Sekolah</a>
    <a href="#admin-hero"><span>▧</span>Hero &amp; Galeri</a>
    <a href="#panel-statistics"><span>▥</span>Statistik Sekolah</a>
+   <a href="#panel-staff"><span>♙</span>Guru &amp; Tenaga Kependidikan</a>
    <a href="#panel-programs"><span>▤</span>Program Sekolah</a>
    <a href="#panel-news"><span>▣</span>Berita</a>
    <a href="#panel-events"><span>◷</span>Agenda</a>
@@ -875,17 +1030,24 @@ html[data-theme="dark"] .message.error{background:#3a2428;color:#ffc0c0;border-c
      <div class="preview-empty">Belum ada gambar khusus.<br>Banner menggunakan gambar bawaan.</div>
     <?php endif; ?>
     <?php if ($heroRows): ?>
-     <div class="hero-image-list">
-      <?php foreach ($heroRows as $heroRow): ?>
-       <div class="hero-image-item">
-        <img src="<?php echo $escape($heroRow['image_path']); ?>" alt="Foto slideshow hero" loading="lazy">
-        <form method="post" action="#admin-hero" onsubmit="return confirm('Hapus foto ini dari slideshow?')">
-         <input type="hidden" name="csrf_token" value="<?php echo $escape($csrfToken); ?>">
-         <input type="hidden" name="id" value="<?php echo (int)$heroRow['id']; ?>">
-         <button name="delete_hero" type="submit">Hapus dari slideshow</button>
-        </form>
-       </div>
-      <?php endforeach; ?>
+     <div class="cms-table-wrap hero-image-list">
+      <table class="cms-table">
+       <thead><tr><th>Foto slideshow</th><th>Aksi</th></tr></thead>
+       <tbody>
+        <?php foreach ($heroRows as $heroRow): ?>
+         <tr>
+          <td><img class="hero-table-image" src="<?php echo $escape($heroRow['image_path']); ?>" alt="Foto slideshow hero" loading="lazy"></td>
+          <td>
+           <form class="cms-actions" method="post" action="#admin-hero" onsubmit="return confirm('Hapus foto ini dari slideshow?')">
+            <input type="hidden" name="csrf_token" value="<?php echo $escape($csrfToken); ?>">
+            <input type="hidden" name="id" value="<?php echo (int)$heroRow['id']; ?>">
+            <button name="delete_hero" type="submit">Hapus</button>
+           </form>
+          </td>
+         </tr>
+        <?php endforeach; ?>
+       </tbody>
+      </table>
      </div>
     <?php endif; ?>
    </div>
@@ -909,22 +1071,84 @@ html[data-theme="dark"] .message.error{background:#3a2428;color:#ffc0c0;border-c
      <button class="submit" name="save_statistic" type="submit"><?php echo $statisticToEdit['id'] ? 'Simpan Perubahan' : 'Tambah Statistik'; ?></button>
      <?php if ($statisticToEdit['id']): ?><a href="<?php echo $escape(SPENDABEN_ADMIN_URL); ?>#panel-statistics">Batalkan edit</a><?php endif; ?>
     </form>
-    <div class="cms-list">
-     <?php foreach ($statisticRows as $statisticRow): ?>
-      <article class="cms-row">
-       <strong><?php echo $escape($statisticRow['label']); ?><?php echo $statisticRow['is_published'] ? '' : ' · Disembunyikan'; ?></strong>
-       <p><?php echo $statisticRow['amount'] === null ? 'Jumlah belum diisi' : number_format((int)$statisticRow['amount'], 0, ',', '.'); ?><?php if (!empty($statisticRow['unit'])): ?> <?php echo $escape($statisticRow['unit']); ?><?php endif; ?></p>
-       <div class="cms-actions">
-        <a href="<?php echo $escape(SPENDABEN_ADMIN_URL); ?>?edit_statistic=<?php echo (int)$statisticRow['id']; ?>#panel-statistics">Edit</a>
-        <form method="post" action="#panel-statistics" onsubmit="return confirm('Hapus statistik ini?')">
-         <input type="hidden" name="csrf_token" value="<?php echo $escape($csrfToken); ?>">
-         <input type="hidden" name="id" value="<?php echo (int)$statisticRow['id']; ?>">
-         <button name="delete_statistic" type="submit">Hapus</button>
-        </form>
-       </div>
-      </article>
-     <?php endforeach; ?>
-     <?php if (!$statisticRows): ?><p>Belum ada statistik sekolah.</p><?php endif; ?>
+    <div class="cms-table-wrap">
+     <table class="cms-table">
+      <thead><tr><th>Statistik</th><th>Jumlah</th><th>Status</th><th>Aksi</th></tr></thead>
+      <tbody>
+       <?php foreach ($statisticRows as $statisticRow): ?>
+        <tr>
+         <td><?php echo $escape($statisticRow['label']); ?></td>
+         <td><?php echo $statisticRow['amount'] === null ? 'Belum diisi' : number_format((int)$statisticRow['amount'], 0, ',', '.'); ?><?php if (!empty($statisticRow['unit'])): ?> <?php echo $escape($statisticRow['unit']); ?><?php endif; ?></td>
+         <td><span class="table-status <?php echo $statisticRow['is_published'] ? 'active' : ''; ?>"><?php echo $statisticRow['is_published'] ? 'Tampil' : 'Disembunyikan'; ?></span></td>
+         <td>
+          <div class="cms-actions">
+           <a href="<?php echo $escape(SPENDABEN_ADMIN_URL); ?>?edit_statistic=<?php echo (int)$statisticRow['id']; ?>#panel-statistics">Edit</a>
+           <form method="post" action="#panel-statistics" onsubmit="return confirm('Hapus statistik ini?')">
+            <input type="hidden" name="csrf_token" value="<?php echo $escape($csrfToken); ?>">
+            <input type="hidden" name="id" value="<?php echo (int)$statisticRow['id']; ?>">
+            <button name="delete_statistic" type="submit">Hapus</button>
+           </form>
+          </div>
+         </td>
+        </tr>
+       <?php endforeach; ?>
+       <?php if (!$statisticRows): ?><tr><td colspan="4">Belum ada statistik sekolah.</td></tr><?php endif; ?>
+      </tbody>
+     </table>
+    </div>
+   </div>
+  </section>
+  <section class="cms-section" id="panel-staff">
+   <h2>Kelola Guru &amp; Tenaga Kependidikan</h2>
+   <p>Data pada bagian ini langsung digunakan di carousel tim sekolah pada landing page. Foto JPG, PNG, atau WebP maksimal 5 MB.</p>
+   <div class="cms-grid">
+    <form class="cms-form" method="post" enctype="multipart/form-data" action="#panel-staff">
+     <input type="hidden" name="csrf_token" value="<?php echo $escape($csrfToken); ?>">
+     <input type="hidden" name="id" value="<?php echo (int)$staffToEdit['id']; ?>">
+     <label for="staff_category">Kategori</label>
+     <select id="staff_category" name="category" required>
+      <option value="guru" <?php echo $staffToEdit['category'] === 'guru' ? 'selected' : ''; ?>>Guru</option>
+      <option value="tenaga_kependidikan" <?php echo $staffToEdit['category'] === 'tenaga_kependidikan' ? 'selected' : ''; ?>>Tenaga Kependidikan</option>
+     </select>
+     <label for="staff_name">Nama</label>
+     <input id="staff_name" name="name" type="text" maxlength="180" value="<?php echo $escape($staffToEdit['name']); ?>" required>
+     <label for="staff_position">Jabatan</label>
+     <input id="staff_position" name="position" type="text" maxlength="180" value="<?php echo $escape($staffToEdit['position']); ?>" required>
+     <label for="staff_detail">Mata pelajaran / tugas (opsional)</label>
+     <input id="staff_detail" name="detail" type="text" maxlength="255" value="<?php echo $escape($staffToEdit['detail']); ?>">
+     <label for="staff_photo">Foto <?php echo $staffToEdit['id'] ? '(opsional, pilih untuk mengganti)' : ''; ?></label>
+     <input id="staff_photo" name="photo" type="file" accept="image/jpeg,image/png,image/webp" <?php echo $staffToEdit['id'] ? '' : 'required'; ?>>
+     <?php if ($staffToEdit['photo']): ?><p>Foto saat ini:</p><img class="staff-table-image" src="<?php echo $escape($staffToEdit['photo']); ?>" alt="Foto <?php echo $escape($staffToEdit['name']); ?>"><?php endif; ?>
+     <label for="staff_order">Urutan tampil pada kategori</label>
+     <input id="staff_order" name="sort_order" type="number" min="0" step="1" value="<?php echo (int)$staffToEdit['sort_order']; ?>" required>
+     <button class="submit" name="save_staff" type="submit"><?php echo $staffToEdit['id'] ? 'Simpan Perubahan' : 'Tambah Data'; ?></button>
+     <?php if ($staffToEdit['id']): ?><a href="<?php echo $escape(SPENDABEN_ADMIN_URL); ?>#panel-staff">Batalkan edit</a><?php endif; ?>
+    </form>
+    <div class="cms-table-wrap">
+     <table class="cms-table">
+      <thead><tr><th>Foto</th><th>Kategori</th><th>Nama &amp; Jabatan</th><th>Mata pelajaran / tugas</th><th>Aksi</th></tr></thead>
+      <tbody>
+       <?php foreach ($staffRows as $staffRow): ?>
+        <tr>
+         <td><img class="staff-table-image" src="<?php echo $escape($staffRow['photo']); ?>" alt="Foto <?php echo $escape($staffRow['name']); ?>" loading="lazy"></td>
+         <td><?php echo $staffRow['category'] === 'guru' ? 'Guru' : 'Tenaga Kependidikan'; ?></td>
+         <td><strong><?php echo $escape($staffRow['name']); ?></strong><br><?php echo $escape($staffRow['position']); ?></td>
+         <td><?php echo $escape($staffRow['detail'] ?? '—'); ?></td>
+         <td>
+          <div class="cms-actions">
+           <a href="<?php echo $escape(SPENDABEN_ADMIN_URL); ?>?edit_staff=<?php echo (int)$staffRow['id']; ?>#panel-staff">Edit</a>
+           <form method="post" action="#panel-staff" onsubmit="return confirm('Hapus data staf ini?')">
+            <input type="hidden" name="csrf_token" value="<?php echo $escape($csrfToken); ?>">
+            <input type="hidden" name="id" value="<?php echo (int)$staffRow['id']; ?>">
+            <button name="delete_staff" type="submit">Hapus</button>
+           </form>
+          </div>
+         </td>
+        </tr>
+       <?php endforeach; ?>
+       <?php if (!$staffRows): ?><tr><td colspan="5">Belum ada data guru atau tenaga kependidikan.</td></tr><?php endif; ?>
+      </tbody>
+     </table>
     </div>
    </div>
   </section>
@@ -947,22 +1171,30 @@ html[data-theme="dark"] .message.error{background:#3a2428;color:#ffc0c0;border-c
      <button class="submit" name="save_program" type="submit"><?php echo $programToEdit['id'] ? 'Simpan Perubahan' : 'Tambah Program'; ?></button>
      <?php if ($programToEdit['id']): ?><a href="<?php echo $escape(SPENDABEN_ADMIN_URL); ?>#panel-programs">Batalkan edit</a><?php endif; ?>
     </form>
-    <div class="cms-list">
-     <?php foreach ($programRows as $programRow): ?>
-      <article class="cms-row">
-       <strong><?php echo $escape($programRow['title']); ?><?php echo $programRow['is_published'] ? '' : ' · Draft'; ?></strong>
-       <p><?php echo $escape($programRow['description']); ?></p>
-       <div class="cms-actions">
-        <a href="<?php echo $escape(SPENDABEN_ADMIN_URL); ?>?edit_program=<?php echo (int)$programRow['id']; ?>#panel-programs">Edit</a>
-        <form method="post" action="#panel-programs" onsubmit="return confirm('Hapus program ini?')">
-         <input type="hidden" name="csrf_token" value="<?php echo $escape($csrfToken); ?>">
-         <input type="hidden" name="id" value="<?php echo (int)$programRow['id']; ?>">
-         <button name="delete_program" type="submit">Hapus</button>
-        </form>
-       </div>
-      </article>
-     <?php endforeach; ?>
-     <?php if (!$programRows): ?><p>Belum ada program sekolah.</p><?php endif; ?>
+    <div class="cms-table-wrap">
+     <table class="cms-table">
+      <thead><tr><th>Nama program</th><th>Deskripsi</th><th>Status</th><th>Aksi</th></tr></thead>
+      <tbody>
+       <?php foreach ($programRows as $programRow): ?>
+        <tr>
+         <td><?php echo $escape($programRow['title']); ?></td>
+         <td class="table-description"><?php echo $escape($programRow['description']); ?></td>
+         <td><span class="table-status <?php echo $programRow['is_published'] ? 'active' : 'draft'; ?>"><?php echo $programRow['is_published'] ? 'Tayang' : 'Draft'; ?></span></td>
+         <td>
+          <div class="cms-actions">
+           <a href="<?php echo $escape(SPENDABEN_ADMIN_URL); ?>?edit_program=<?php echo (int)$programRow['id']; ?>#panel-programs">Edit</a>
+           <form method="post" action="#panel-programs" onsubmit="return confirm('Hapus program ini?')">
+            <input type="hidden" name="csrf_token" value="<?php echo $escape($csrfToken); ?>">
+            <input type="hidden" name="id" value="<?php echo (int)$programRow['id']; ?>">
+            <button name="delete_program" type="submit">Hapus</button>
+           </form>
+          </div>
+         </td>
+        </tr>
+       <?php endforeach; ?>
+       <?php if (!$programRows): ?><tr><td colspan="4">Belum ada program sekolah.</td></tr><?php endif; ?>
+      </tbody>
+     </table>
     </div>
    </div>
   </section>
@@ -990,22 +1222,30 @@ html[data-theme="dark"] .message.error{background:#3a2428;color:#ffc0c0;border-c
      <button class="submit" name="save_news" type="submit"><?php echo $newsToEdit['id'] ? 'Simpan Perubahan' : 'Tambah Berita'; ?></button>
      <?php if ($newsToEdit['id']): ?><a href="<?php echo $escape(SPENDABEN_ADMIN_URL); ?>#panel-news">Batalkan edit</a><?php endif; ?>
     </form>
-    <div class="cms-list">
-     <?php foreach ($newsRows as $newsRow): ?>
-      <article class="cms-row">
-       <strong><?php echo $escape($newsRow['title']); ?> · <?php echo $escape($newsRow['status']); ?></strong>
-       <p><?php echo $escape($newsRow['category']); ?></p>
-       <div class="cms-actions">
-        <a href="<?php echo $escape(SPENDABEN_ADMIN_URL); ?>?edit_news=<?php echo (int)$newsRow['id']; ?>#panel-news">Edit</a>
-        <form method="post" action="#panel-news" onsubmit="return confirm('Hapus berita ini?')">
-         <input type="hidden" name="csrf_token" value="<?php echo $escape($csrfToken); ?>">
-         <input type="hidden" name="id" value="<?php echo (int)$newsRow['id']; ?>">
-         <button name="delete_news" type="submit">Hapus</button>
-        </form>
-       </div>
-      </article>
-     <?php endforeach; ?>
-     <?php if (!$newsRows): ?><p>Belum ada berita sekolah.</p><?php endif; ?>
+    <div class="cms-table-wrap">
+     <table class="cms-table">
+      <thead><tr><th>Judul berita</th><th>Kategori</th><th>Status</th><th>Aksi</th></tr></thead>
+      <tbody>
+       <?php foreach ($newsRows as $newsRow): ?>
+        <tr>
+         <td><?php echo $escape($newsRow['title']); ?></td>
+         <td><?php echo $escape($newsRow['category']); ?></td>
+         <td><span class="table-status <?php echo $newsRow['status'] === 'published' ? 'active' : 'draft'; ?>"><?php echo $newsRow['status'] === 'published' ? 'Terbit' : ($newsRow['status'] === 'archived' ? 'Arsip' : 'Draft'); ?></span></td>
+         <td>
+          <div class="cms-actions">
+           <a href="<?php echo $escape(SPENDABEN_ADMIN_URL); ?>?edit_news=<?php echo (int)$newsRow['id']; ?>#panel-news">Edit</a>
+           <form method="post" action="#panel-news" onsubmit="return confirm('Hapus berita ini?')">
+            <input type="hidden" name="csrf_token" value="<?php echo $escape($csrfToken); ?>">
+            <input type="hidden" name="id" value="<?php echo (int)$newsRow['id']; ?>">
+            <button name="delete_news" type="submit">Hapus</button>
+           </form>
+          </div>
+         </td>
+        </tr>
+       <?php endforeach; ?>
+       <?php if (!$newsRows): ?><tr><td colspan="4">Belum ada berita sekolah.</td></tr><?php endif; ?>
+      </tbody>
+     </table>
     </div>
    </div>
   </section>
@@ -1035,22 +1275,30 @@ html[data-theme="dark"] .message.error{background:#3a2428;color:#ffc0c0;border-c
      <button class="submit" name="save_event" type="submit"><?php echo $eventToEdit['id'] ? 'Simpan Perubahan' : 'Tambah Agenda'; ?></button>
      <?php if ($eventToEdit['id']): ?><a href="<?php echo $escape(SPENDABEN_ADMIN_URL); ?>#panel-events">Batalkan edit</a><?php endif; ?>
     </form>
-    <div class="cms-list">
-     <?php foreach ($eventRows as $eventRow): ?>
-      <article class="cms-row">
-       <strong><?php echo $escape($eventRow['title']); ?> · <?php echo $escape($eventRow['status']); ?></strong>
-       <p><?php echo $escape(date('d M Y H:i', strtotime($eventRow['starts_at']))); ?><?php if ($eventRow['location']): ?> · <?php echo $escape($eventRow['location']); ?><?php endif; ?></p>
-       <div class="cms-actions">
-        <a href="<?php echo $escape(SPENDABEN_ADMIN_URL); ?>?edit_event=<?php echo (int)$eventRow['id']; ?>#panel-events">Edit</a>
-        <form method="post" action="#panel-events" onsubmit="return confirm('Hapus agenda ini?')">
-         <input type="hidden" name="csrf_token" value="<?php echo $escape($csrfToken); ?>">
-         <input type="hidden" name="id" value="<?php echo (int)$eventRow['id']; ?>">
-         <button name="delete_event" type="submit">Hapus</button>
-        </form>
-       </div>
-      </article>
-     <?php endforeach; ?>
-     <?php if (!$eventRows): ?><p>Belum ada agenda.</p><?php endif; ?>
+    <div class="cms-table-wrap">
+     <table class="cms-table">
+      <thead><tr><th>Nama agenda</th><th>Waktu &amp; lokasi</th><th>Status</th><th>Aksi</th></tr></thead>
+      <tbody>
+       <?php foreach ($eventRows as $eventRow): ?>
+        <tr>
+         <td><?php echo $escape($eventRow['title']); ?></td>
+         <td><?php echo $escape(date('d M Y H:i', strtotime($eventRow['starts_at']))); ?><?php if ($eventRow['location']): ?><br><?php echo $escape($eventRow['location']); ?><?php endif; ?></td>
+         <td><span class="table-status <?php echo $eventRow['status'] === 'scheduled' ? 'active' : 'draft'; ?>"><?php echo $eventRow['status'] === 'scheduled' ? 'Terjadwal' : ($eventRow['status'] === 'completed' ? 'Selesai' : 'Dibatalkan'); ?></span></td>
+         <td>
+          <div class="cms-actions">
+           <a href="<?php echo $escape(SPENDABEN_ADMIN_URL); ?>?edit_event=<?php echo (int)$eventRow['id']; ?>#panel-events">Edit</a>
+           <form method="post" action="#panel-events" onsubmit="return confirm('Hapus agenda ini?')">
+            <input type="hidden" name="csrf_token" value="<?php echo $escape($csrfToken); ?>">
+            <input type="hidden" name="id" value="<?php echo (int)$eventRow['id']; ?>">
+            <button name="delete_event" type="submit">Hapus</button>
+           </form>
+          </div>
+         </td>
+        </tr>
+       <?php endforeach; ?>
+       <?php if (!$eventRows): ?><tr><td colspan="4">Belum ada agenda.</td></tr><?php endif; ?>
+      </tbody>
+     </table>
     </div>
    </div>
   </section>
@@ -1082,13 +1330,19 @@ html[data-theme="dark"] .message.error{background:#3a2428;color:#ffc0c0;border-c
     </form>
    </div>
    <h3>Daftar akun</h3>
-   <div class="cms-list">
-    <?php foreach ($adminUsers as $adminAccount): ?>
-     <article class="cms-row">
-      <strong><?php echo $escape($adminAccount['username']); ?><?php if ((int)$adminAccount['id'] === (int)$currentAdminUser['id']): ?> · Akun Anda<?php endif; ?></strong>
-      <p>Dibuat <?php echo $escape(date('d M Y', strtotime($adminAccount['created_at']))); ?></p>
-     </article>
-    <?php endforeach; ?>
+   <div class="cms-table-wrap">
+    <table class="cms-table">
+     <thead><tr><th>Username</th><th>Dibuat</th><th>Status</th></tr></thead>
+     <tbody>
+      <?php foreach ($adminUsers as $adminAccount): ?>
+       <tr>
+        <td><?php echo $escape($adminAccount['username']); ?></td>
+        <td><?php echo $escape(date('d M Y', strtotime($adminAccount['created_at']))); ?></td>
+        <td><?php if ((int)$adminAccount['id'] === (int)$currentAdminUser['id']): ?><span class="table-status active">Akun Anda</span><?php else: ?><span class="table-status">Admin</span><?php endif; ?></td>
+       </tr>
+      <?php endforeach; ?>
+     </tbody>
+    </table>
    </div>
   </section>
    </div>
@@ -1138,9 +1392,29 @@ html[data-theme="dark"] .message.error{background:#3a2428;color:#ffc0c0;border-c
 
  if (layout && sidebarToggle && sidebarOverlay) {
   const navLinks = Array.from(layout.querySelectorAll(".sidebar-nav a"));
+  const menuPanels = Array.from(layout.querySelectorAll(".main-content .cms-section, .main-content #admin-hero"));
+  const dashboard = layout.querySelector("#dashboard");
+  const overview = layout.querySelector(".overview-grid");
+  const searchableItems = layout.querySelectorAll(".cms-row, .cms-table tbody tr");
   const activateCurrentLink = () => {
    const currentLink = navLinks.find((link) => link.hash === window.location.hash);
-   navLinks.forEach((link) => link.classList.toggle("active", link === currentLink || (!currentLink && link.hash === "#dashboard")));
+   const activeHash = currentLink ? currentLink.hash : "#dashboard";
+   const activeId = activeHash.slice(1);
+   if (!currentLink && window.location.hash !== activeHash) {
+    window.history.replaceState(null, "", `${window.location.pathname}${window.location.search}${activeHash}`);
+   }
+   navLinks.forEach((link) => link.classList.toggle("active", link.hash === activeHash));
+   menuPanels.forEach((panel) => {
+    panel.hidden = panel.id !== activeId;
+   });
+   if (dashboard) dashboard.hidden = activeId !== "dashboard";
+   if (overview) overview.hidden = activeId !== "dashboard";
+   if (contentSearch) contentSearch.value = "";
+   searchableItems.forEach((item) => {
+    item.hidden = false;
+   });
+   const activePanel = menuPanels.find((panel) => panel.id === activeId) || dashboard;
+   if (activePanel) activePanel.scrollIntoView({ block: "start" });
   };
   const closeSidebar = () => {
    layout.classList.remove("sidebar-open");
@@ -1156,16 +1430,18 @@ html[data-theme="dark"] .message.error{background:#3a2428;color:#ffc0c0;border-c
   });
   window.addEventListener("hashchange", activateCurrentLink);
   activateCurrentLink();
- }
-
- if (contentSearch) {
-  const searchableItems = document.querySelectorAll(".cms-row, .hero-image-item");
-  contentSearch.addEventListener("input", () => {
-   const query = contentSearch.value.trim().toLocaleLowerCase();
-   searchableItems.forEach((item) => {
-    item.hidden = query !== "" && !item.textContent.toLocaleLowerCase().includes(query);
+  if (contentSearch) {
+   contentSearch.addEventListener("input", () => {
+    const query = contentSearch.value.trim().toLocaleLowerCase();
+    const activePanel = menuPanels.find((panel) => !panel.hidden);
+    const activeItems = activePanel
+     ? activePanel.querySelectorAll(".cms-row, .cms-table tbody tr")
+     : [];
+    activeItems.forEach((item) => {
+     item.hidden = query !== "" && !item.textContent.toLocaleLowerCase().includes(query);
+    });
    });
-  });
+  }
  }
 
  const fileInput = document.querySelector("#hero_images");
